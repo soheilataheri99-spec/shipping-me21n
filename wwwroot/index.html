@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Shipping PO</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" />
+  <style>
+    body { background: #f8f9fa; }
+    .page { display: none; }
+    .page.active { display: block; }
+    .badge-Draft     { background:#6c757d; }
+    .badge-Confirmed { background:#0d6efd; }
+    .badge-Shipped   { background:#0dcaf0; color:#000; }
+    .badge-Received  { background:#198754; }
+    .badge-Cancelled { background:#dc3545; }
+  </style>
+</head>
+<body>
+<nav class="navbar navbar-dark bg-dark mb-4">
+  <div class="container">
+    <span class="navbar-brand">⚓ Shipping PO</span>
+    <button class="btn btn-outline-light btn-sm" onclick="showPage('list')">📋 PO List</button>
+    <button class="btn btn-success btn-sm ms-2" onclick="showPage('form')">+ New PO</button>
+  </div>
+</nav>
+
+<div class="container">
+
+  <!-- ── LIST PAGE ── -->
+  <div id="page-list" class="page active">
+    <div class="d-flex justify-content-between align-items-center mb-3">
+      <h4>Purchase Orders</h4>
+      <select id="statusFilter" class="form-select w-auto" onchange="loadList()">
+        <option value="">All Statuses</option>
+        <option>Draft</option><option>Confirmed</option>
+        <option>Shipped</option><option>Received</option><option>Cancelled</option>
+      </select>
+    </div>
+    <table class="table table-hover table-bordered bg-white">
+      <thead class="table-dark">
+        <tr><th>PO Number</th><th>Vendor</th><th>Date</th><th>Due Date</th><th>Total (USD)</th><th>Status</th><th></th></tr>
+      </thead>
+      <tbody id="listBody">
+        <tr><td colspan="7" class="text-center text-muted">Loading...</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- ── DETAIL PAGE ── -->
+  <div id="page-detail" class="page">
+    <div class="d-flex justify-content-between align-items-center mb-3">
+      <h4 id="detailTitle">PO Detail</h4>
+      <button class="btn btn-outline-secondary btn-sm" onclick="showPage('list')">← Back</button>
+    </div>
+    <div class="row mb-4">
+      <div class="col-md-6">
+        <div class="card">
+          <div class="card-header fw-bold">Vendor</div>
+          <div class="card-body" id="detailVendor"></div>
+        </div>
+      </div>
+      <div class="col-md-6">
+        <div class="card">
+          <div class="card-header fw-bold">Order Info</div>
+          <div class="card-body" id="detailInfo"></div>
+        </div>
+      </div>
+    </div>
+    <h6>Items</h6>
+    <table class="table table-bordered bg-white">
+      <thead class="table-light">
+        <tr><th>#</th><th>Material</th><th>Unit</th><th>Quantity</th><th>Unit Price (USD)</th><th>Total (USD)</th></tr>
+      </thead>
+      <tbody id="detailItems"></tbody>
+      <tfoot><tr class="table-dark"><td colspan="5" class="text-end fw-bold">Total Amount</td><td id="detailTotal" class="fw-bold"></td></tr></tfoot>
+    </table>
+    <div id="detailActions" class="mt-3"></div>
+  </div>
+
+  <!-- ── FORM PAGE ── -->
+  <div id="page-form" class="page">
+    <div class="d-flex justify-content-between align-items-center mb-3">
+      <h4>New Purchase Order</h4>
+      <button class="btn btn-outline-secondary btn-sm" onclick="showPage('list')">← Back</button>
+    </div>
+    <div class="row mb-3">
+      <div class="col-md-6">
+        <label class="form-label">Vendor *</label>
+        <select id="fVendor" class="form-select" onchange="validateForm()">
+          <option value="">-- Select Vendor --</option>
+        </select>
+      </div>
+      <div class="col-md-6">
+        <label class="form-label">Due Date *</label>
+        <input type="date" id="fDueDate" class="form-control" oninput="validateForm()" />
+      </div>
+    </div>
+    <div class="mb-3">
+      <label class="form-label">Notes</label>
+      <textarea id="fNotes" class="form-control" rows="2"></textarea>
+    </div>
+    <h6>Items</h6>
+    <div id="formItems"></div>
+    <button type="button" class="btn btn-outline-primary btn-sm mb-3" onclick="addItem()">+ Add Item</button>
+    <div class="alert alert-light text-end fw-bold">Total: <span id="formTotal">$0.00</span></div>
+    <div id="formError" class="alert alert-danger d-none"></div>
+    <button id="submitBtn" class="btn btn-success" onclick="submitForm()" disabled>Create PO</button>
+  </div>
+
+</div>
+
+<script>
+const API = '';  // same origin
+
+// ── Helpers ──────────────────────────────────────────────
+const fmt = v => new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(v);
+const fmtDate = s => s ? s.substring(0,10) : '';
+const badge = s => `<span class="badge badge-${s}">${s}</span>`;
+
+function showPage(name) {
+  document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+  document.getElementById('page-'+name).classList.add('active');
+  if (name === 'list') loadList();
+  if (name === 'form') initForm();
+}
+
+async function api(path, method='GET', body=null) {
+  const opts = { method, headers: {'Content-Type':'application/json'} };
+  if (body) opts.body = JSON.stringify(body);
+  const r = await fetch(API + path, opts);
+  if (!r.ok) { const e = await r.json().catch(()=>({error:r.statusText})); throw new Error(e.error||r.statusText); }
+  return r.status === 204 ? null : r.json();
+}
+
+// ── LIST ─────────────────────────────────────────────────
+async function loadList() {
+  const status = document.getElementById('statusFilter').value;
+  const url = '/api/po' + (status ? '?status='+status : '');
+  const tbody = document.getElementById('listBody');
+  tbody.innerHTML = '<tr><td colspan="7" class="text-center">Loading...</td></tr>';
+  try {
+    const list = await api(url);
+    if (!list.length) {
+      tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted">No purchase orders found.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = list.map(po => `
+      <tr>
+        <td>${po.poNumber}</td>
+        <td>${po.vendorName}</td>
+        <td>${fmtDate(po.date)}</td>
+        <td>${fmtDate(po.dueDate)}</td>
+        <td>${fmt(po.totalAmount)}</td>
+        <td>${badge(po.status)}</td>
+        <td><button class="btn btn-sm btn-outline-info" onclick="loadDetail(${po.id})">View</button></td>
+      </tr>`).join('');
+  } catch(e) {
+    tbody.innerHTML = `<tr><td colspan="7" class="text-danger">${e.message}</td></tr>`;
+  }
+}
+
+// ── DETAIL ───────────────────────────────────────────────
+async function loadDetail(id) {
+  showPage('detail');
+  try {
+    const po = await api('/api/po/'+id);
+    document.getElementById('detailTitle').textContent = po.poNumber;
+    document.getElementById('detailVendor').innerHTML = `
+      <p class="mb-1"><strong>${po.vendor.name}</strong></p>
+      <p class="mb-1">${po.vendor.email}</p>
+      <p class="mb-1">${po.vendor.phone}</p>
+      <p class="mb-0">${po.vendor.address}</p>`;
+    document.getElementById('detailInfo').innerHTML = `
+      <p class="mb-1"><strong>Date:</strong> ${fmtDate(po.date)}</p>
+      <p class="mb-1"><strong>Due Date:</strong> ${fmtDate(po.dueDate)}</p>
+      <p class="mb-1"><strong>Status:</strong> ${badge(po.status)}</p>
+      ${po.notes ? `<p class="mb-0"><strong>Notes:</strong> ${po.notes}</p>` : ''}`;
+    document.getElementById('detailItems').innerHTML = po.items.map((item,i) => `
+      <tr>
+        <td>${i+1}</td>
+        <td>${item.material.name}</td>
+        <td>${item.material.unit}</td>
+        <td>${item.quantity}</td>
+        <td>${fmt(item.unitPrice)}</td>
+        <td>${fmt(item.totalPrice)}</td>
+      </tr>`).join('');
+    document.getElementById('detailTotal').textContent = fmt(po.totalAmount);
+
+    const transitions = {Draft:['Confirmed','Cancelled'],Confirmed:['Shipped','Cancelled'],Shipped:['Received'],Received:[],Cancelled:[]};
+    const next = transitions[po.status] || [];
+    const btnColors = {Confirmed:'btn-primary',Shipped:'btn-info',Received:'btn-success',Cancelled:'btn-danger'};
+    document.getElementById('detailActions').innerHTML = next.length
+      ? '<strong>Change Status:</strong> ' + next.map(s =>
+          `<button class="btn btn-sm ms-2 ${btnColors[s]||'btn-secondary'}" onclick="changeStatus(${po.id},'${s}')">→ ${s}</button>`
+        ).join('')
+      : '';
+  } catch(e) {
+    document.getElementById('detailVendor').textContent = 'Error: ' + e.message;
+  }
+}
+
+async function changeStatus(id, status) {
+  try {
+    await api('/api/po/'+id+'/status','PATCH',{status});
+    loadDetail(id);
+  } catch(e) { alert('Error: '+e.message); }
+}
+
+// ── FORM ─────────────────────────────────────────────────
+let vendors=[], materials=[], itemCount=0;
+
+async function initForm() {
+  document.getElementById('fVendor').innerHTML = '<option value="">-- Select Vendor --</option>';
+  document.getElementById('fDueDate').value = '';
+  document.getElementById('fNotes').value = '';
+  document.getElementById('formItems').innerHTML = '';
+  document.getElementById('formError').classList.add('d-none');
+  document.getElementById('formTotal').textContent = '$0.00';
+  itemCount = 0;
+  try {
+    [vendors, materials] = await Promise.all([api('/api/vendor'), api('/api/material')]);
+    const sel = document.getElementById('fVendor');
+    vendors.forEach(v => sel.innerHTML += `<option value="${v.id}">${v.name}</option>`);
+    addItem();
+  } catch(e) { alert('Failed to load form data: '+e.message); }
+}
+
+function addItem() {
+  const i = itemCount++;
+  const matOptions = materials.map(m => `<option value="${m.id}">${m.name} (${m.unit})</option>`).join('');
+  const div = document.createElement('div');
+  div.id = 'item-'+i;
+  div.className = 'row g-2 mb-2 align-items-end border rounded p-2';
+  div.innerHTML = `
+    <div class="col-md-4">
+      <label class="form-label">Material *</label>
+      <select class="form-select item-mat" onchange="updateTotal();validateForm()">
+        <option value="">-- Select --</option>${matOptions}
+      </select>
+    </div>
+    <div class="col-md-3">
+      <label class="form-label">Quantity *</label>
+      <input type="number" class="form-control item-qty" value="1" min="0.01" step="0.01" oninput="updateTotal();validateForm()" />
+    </div>
+    <div class="col-md-3">
+      <label class="form-label">Unit Price (USD) *</label>
+      <input type="number" class="form-control item-price" value="0" min="0" oninput="updateTotal();validateForm()" />
+    </div>
+    <div class="col-md-2">
+      <button type="button" class="btn btn-outline-danger w-100" onclick="removeItem('item-${i}')">Remove</button>
+    </div>
+    <div class="col-12 text-end text-muted small" id="sub-${i}">Subtotal: $0.00</div>`;
+  document.getElementById('formItems').appendChild(div);
+  updateTotal(); validateForm();
+}
+
+function removeItem(id) {
+  document.getElementById(id)?.remove();
+  updateTotal(); validateForm();
+}
+
+function updateTotal() {
+  let total = 0;
+  document.querySelectorAll('#formItems .row').forEach((row,i) => {
+    const qty   = parseFloat(row.querySelector('.item-qty')?.value) || 0;
+    const price = parseFloat(row.querySelector('.item-price')?.value) || 0;
+    const sub   = qty * price;
+    total += sub;
+    const subEl = row.querySelector('[id^="sub-"]');
+    if (subEl) subEl.textContent = 'Subtotal: ' + fmt(sub);
+  });
+  document.getElementById('formTotal').textContent = fmt(total);
+}
+
+function validateForm() {
+  const vendor  = document.getElementById('fVendor').value;
+  const dueDate = document.getElementById('fDueDate').value;
+  const rows    = document.querySelectorAll('#formItems .row');
+  let valid = vendor && dueDate && rows.length > 0;
+  if (valid) {
+    rows.forEach(row => {
+      const mat   = row.querySelector('.item-mat')?.value;
+      const qty   = parseFloat(row.querySelector('.item-qty')?.value);
+      const price = parseFloat(row.querySelector('.item-price')?.value);
+      if (!mat || !(qty > 0) || !(price >= 0)) valid = false;
+    });
+  }
+  document.getElementById('submitBtn').disabled = !valid;
+}
+
+async function submitForm() {
+  const errEl = document.getElementById('formError');
+  errEl.classList.add('d-none');
+  const items = [];
+  document.querySelectorAll('#formItems .row').forEach(row => {
+    items.push({
+      materialId: parseInt(row.querySelector('.item-mat').value),
+      quantity:   parseFloat(row.querySelector('.item-qty').value),
+      unitPrice:  parseFloat(row.querySelector('.item-price').value),
+    });
+  });
+  const body = {
+    vendorId: parseInt(document.getElementById('fVendor').value),
+    dueDate:  document.getElementById('fDueDate').value,
+    notes:    document.getElementById('fNotes').value || null,
+    items,
+  };
+  try {
+    const po = await api('/api/po','POST',body);
+    loadDetail(po.id);
+  } catch(e) {
+    errEl.textContent = e.message;
+    errEl.classList.remove('d-none');
+  }
+}
+
+// ── Init ─────────────────────────────────────────────────
+loadList();
+</script>
+</body>
+</html>
